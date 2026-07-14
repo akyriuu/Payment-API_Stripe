@@ -1,98 +1,253 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Payment-API_Stripe
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Small payment API built with NestJS, Prisma, SQLite, and Stripe Checkout.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+You create a payment, get a Stripe-hosted checkout URL, and your local record is updated when Stripe sends a webhook.
 
-## Description
+---
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## English
 
-## Project setup
+### What it is
 
-```bash
-$ npm install
+A minimal backend for one-off payments in BRL. Clients do not handle card data. Stripe Checkout owns the payment page; this API owns the payment record and status.
+
+Typical flow:
+
+1. `POST /payments` creates a row with status `pending` and a Checkout Session.
+2. The client opens `checkoutUrl` and pays on Stripe.
+3. Stripe calls `POST /webhooks/stripe`.
+4. On `checkout.session.completed` the row becomes `paid`. On `checkout.session.expired` it becomes `canceled`.
+5. `GET /payments/:id` returns the current status from the database.
+
+### What it covers
+
+| Area          | Details                                         |
+| ------------- | ----------------------------------------------- |
+| Framework     | NestJS (modules for Prisma, payments, webhooks) |
+| Persistence   | Prisma 7 + SQLite (`better-sqlite3` adapter)    |
+| Payments      | Stripe Checkout Session (`mode: payment`)       |
+| Currency      | BRL, amounts in cents                           |
+| Validation    | `class-validator` on create payload             |
+| Webhooks      | Signature verification with raw body            |
+| Local testing | Stripe CLI forwarding to the webhook route      |
+
+Endpoints:
+
+| Method | Path               | Purpose                                 |
+| ------ | ------------------ | --------------------------------------- |
+| `POST` | `/payments`        | Create payment + Checkout Session       |
+| `GET`  | `/payments/:id`    | Read payment by id                      |
+| `POST` | `/webhooks/stripe` | Stripe events (`completed` / `expired`) |
+
+Create body:
+
+```json
+{
+  "amountCents": 1000,
+  "customerEmail": "user@example.com",
+  "description": "Order #1"
+}
 ```
 
-## Compile and run the project
+`amountCents` is required (minimum 50). Email and description are optional.
 
-```bash
-# development
-$ npm run start
+Create response:
 
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+```json
+{
+  "id": "clxxxxxxxx",
+  "status": "pending",
+  "checkoutUrl": "https://checkout.stripe.com/..."
+}
 ```
 
-## Run tests
+### Decisions
+
+**Stripe Checkout instead of Payment Intents UI**  
+Less code and no PCI surface. Stripe hosts the form; we only store session ids and status.
+
+**SQLite for local/dev**  
+Zero ops for a demo API. Schema is portable; swapping to Postgres later is mostly a datasource and adapter change.
+
+**Prisma 7 with `prisma.config.ts`**  
+Connection URL lives in config, not in `schema.prisma`. Client uses `@prisma/adapter-better-sqlite3`.
+
+**Status updated only via webhook**  
+Trust Stripe events, not the browser hitting a success URL. Success/cancel URLs are redirect targets only.
+
+**Raw body for webhooks**  
+Nest is started with `rawBody: true` so `constructEvent` can verify the signature.
+
+**Amounts in cents**  
+Matches Stripe’s `unit_amount` and avoids floating-point money bugs.
+
+**Out of scope (on purpose)**  
+Auth, refunds, subscriptions, multi-currency, Mercado Pago/PIX, admin UI, retries beyond what Stripe sends.
+
+### Requirements
+
+- Node.js 20+
+- npm
+- Stripe account (Test mode)
+- [Stripe CLI](https://stripe.com/docs/stripe-cli) for local webhooks
+
+### Setup
 
 ```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+npm install
+cp .env.example .env
 ```
 
-## Deployment
+Fill `.env`:
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
+```env
+DATABASE_URL="file:./dev.db"
+STRIPE_SECRET_KEY=sk_test_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+PORT=3000
+SUCCESS_URL=http://localhost:3000/success
+CANCEL_URL=http://localhost:3000/cancel
+```
 
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+Use real Test keys from the [Stripe Dashboard](https://dashboard.stripe.com/test/apikeys). Placeholders like `sk_test_xxx` will be rejected by Stripe.
 
 ```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+npx prisma migrate dev
+npx prisma generate
+npm run start:dev
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+### Run and test
 
-## Resources
+Keep the API running, then in another terminal forward webhooks:
 
-Check out a few resources that may come in handy when working with NestJS:
+```bash
+stripe login
+stripe listen --forward-to localhost:3000/webhooks/stripe
+```
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+Copy the printed `whsec_...` into `STRIPE_WEBHOOK_SECRET` and restart Nest if it changed.
 
-## Support
+Create a payment (PowerShell):
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+```powershell
+$r = Invoke-RestMethod -Method Post -Uri "http://localhost:3000/payments" `
+  -ContentType "application/json" `
+  -Body '{"amountCents":1000,"customerEmail":"teste@email.com","description":"Pedido teste"}'
+$r.checkoutUrl
+Start-Process $r.checkoutUrl
+```
 
-## Stay in touch
+Or curl:
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+```bash
+curl -X POST http://localhost:3000/payments \
+  -H "Content-Type: application/json" \
+  -d '{"amountCents":1000,"customerEmail":"teste@email.com","description":"Pedido teste"}'
+```
 
-## License
+Open the full `checkoutUrl` (do not copy a truncated terminal preview). Pay with test card `4242 4242 4242 4242`, any future expiry, any CVC.
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+Check status:
+
+```powershell
+Invoke-RestMethod -Uri "http://localhost:3000/payments/<payment-id>"
+```
+
+Expect `"status": "paid"` after `checkout.session.completed` appears in `stripe listen`.
+
+### Project layout
+
+```text
+src/
+  main.ts
+  app.module.ts
+  prisma/          # PrismaService + global module
+  payments/        # create + get by id
+  webhooks/        # Stripe signature + status updates
+prisma/
+  schema.prisma
+  migrations/
+prisma.config.ts
+```
+
+### Notes
+
+- Without `stripe listen` (or a public webhook endpoint), payments can succeed on Stripe while the local row stays `pending`.
+- `SUCCESS_URL` / `CANCEL_URL` do not need real pages for the payment itself to work; they are where the buyer lands after Checkout.
+
+---
+
+## Português - API de PAGAMENTO com STRIPE
+
+### O que é
+
+API de pagamento único em BRL. O cliente não lida com dados de cartão. O Stripe Checkout hospeda a página de pagamento; esta API guarda o registro e o status.
+
+Fluxo:
+
+1. `POST /payments` cria um registro `pending` e uma Checkout Session.
+2. O cliente abre o `checkoutUrl` e paga no Stripe.
+3. O Stripe chama `POST /webhooks/stripe`.
+4. Em `checkout.session.completed` o status vira `paid`. Em `checkout.session.expired`, `canceled`.
+5. `GET /payments/:id` devolve o status no banco.
+
+### O que cobre
+
+| Área         | Detalhe                                      |
+| ------------ | -------------------------------------------- |
+| Framework    | NestJS (Prisma, payments, webhooks)          |
+| Persistência | Prisma 7 + SQLite (adapter `better-sqlite3`) |
+| Pagamentos   | Stripe Checkout Session                      |
+| Moeda        | BRL, valor em centavos                       |
+| Validação    | DTO com `class-validator`                    |
+| Webhooks     | Assinatura verificada com raw body           |
+| Teste local  | Stripe CLI encaminhando eventos              |
+
+Endpoints: criar pagamento, consultar por id, receber webhook do Stripe.
+
+### Decisões
+
+**Checkout em vez de UI própria com Payment Intents**  
+Menos código e sem superfície PCI. O formulário fica com o Stripe.
+
+**SQLite no desenvolvimento**  
+Sem setup de banco para uma API de demonstração. Trocar por Postgres depois é viável.
+
+**Prisma 7 + `prisma.config.ts`**  
+A URL de conexão fica no config. O client usa adapter SQLite.
+
+**Status só via webhook**  
+Não confiar no redirect do browser. Success/cancel são só páginas de retorno.
+
+**Valor em centavos**  
+Alinha com o Stripe e evita ponto flutuante em dinheiro.
+
+**De propósito fora do escopo**  
+Auth, reembolso, assinaturas, multi-moeda, PIX/Mercado Pago, painel admin.
+
+### Como rodar
+
+```bash
+npm install
+cp .env.example .env
+# preencher STRIPE_SECRET_KEY (chave real de teste)
+npx prisma migrate dev
+npx prisma generate
+npm run start:dev
+```
+
+Webhook local (outro terminal):
+
+```bash
+stripe listen --forward-to localhost:3000/webhooks/stripe
+```
+
+Coloque o `whsec_...` em `STRIPE_WEBHOOK_SECRET` e reinicie o Nest. Crie um pagamento, abra a URL completa do Checkout, pague com `4242 4242 4242 4242`, depois consulte `GET /payments/:id` — deve retornar `paid` quando o CLI mostrar `checkout.session.completed`.
+
+### Avisos
+
+- Não versionar `.env`.
+- Sem CLI (ou endpoint público), o Stripe pode confirmar o pagamento e o banco local continuar `pending`.
+- Não cole a URL truncada do PowerShell; use a propriedade `checkoutUrl` completa.
